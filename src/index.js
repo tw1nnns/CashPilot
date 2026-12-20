@@ -1,3 +1,4 @@
+import { installPaymentCorrection } from "./payment-correction.mjs";
 import { installPhotoSales } from "./photo-sales.mjs";
 import { installGroupMigration } from "./group-migration.mjs";
 
@@ -40,6 +41,7 @@ migrate(db);
 installGroupMigration(bot, db);
 const shifts = installShifts(bot,db,InlineKeyboard,rate,percent);
 const photoSales = installPhotoSales(bot);
+const paymentCorrection = installPaymentCorrection(bot, db, InlineKeyboard, shifts);
 
 function date(timestamp = Date.now()) {
     return new Intl.DateTimeFormat("sv-SE", {
@@ -303,6 +305,14 @@ bot.on("message", async ctx => {
 
     const s = shifts.stats(shift.id);
 
+    const savedSale = db.prepare(`
+        SELECT id FROM transactions
+        WHERE chat_id = ?
+        AND message_id = ?
+    `).get(String(ctx.chat.id), ctx.message.message_id);
+
+    const paymentKeyboard = paymentCorrection.keyboard(savedSale.id);
+
     const receipt =
         `✅ ПРОДАЖ №${number}\n\n` +
         `👤 ${employee}\n` +
@@ -313,7 +323,7 @@ bot.on("message", async ctx => {
         `💳 Картка: ${money(s.card)}\n` +
         `💰 Усього: ${money(s.total)}`;
     if (photoId) {
-        await ctx.replyWithPhoto(photoId, { caption: receipt });
+        await ctx.replyWithPhoto(photoId, { caption: receipt, reply_markup: paymentKeyboard });
 
         if (pendingPhoto) {
             photoSales.clear(ctx, pendingPhoto);
@@ -330,7 +340,7 @@ bot.on("message", async ctx => {
             }
         }
     } else {
-        await ctx.reply(receipt);
+        await ctx.reply(receipt, { reply_markup: paymentKeyboard });
     }
     if (ctx.chat.type === "group" || ctx.chat.type === "supergroup") {
         try { await ctx.deleteMessage(); }
