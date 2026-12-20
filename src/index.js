@@ -1,3 +1,4 @@
+import { installPhotoSales } from "./photo-sales.mjs";
 import { installGroupMigration } from "./group-migration.mjs";
 
 import "dotenv/config";
@@ -38,6 +39,7 @@ db.exec(`
 migrate(db);
 installGroupMigration(bot, db);
 const shifts = installShifts(bot,db,InlineKeyboard,rate,percent);
+const photoSales = installPhotoSales(bot);
 
 function date(timestamp = Date.now()) {
     return new Intl.DateTimeFormat("sv-SE", {
@@ -235,7 +237,8 @@ bot.on("message", async ctx => {
         ctx.message.reply_to_message?.photo ||
         [];
 
-    const photoId = photos.at(-1)?.file_id || null;
+    const pendingPhoto = photos.length ? null : photoSales.get(ctx);
+    const photoId = photos.at(-1)?.file_id || pendingPhoto?.fileId || null;
 
     const employee = shift.employee;
 
@@ -311,6 +314,21 @@ bot.on("message", async ctx => {
         `💰 Усього: ${money(s.total)}`;
     if (photoId) {
         await ctx.replyWithPhoto(photoId, { caption: receipt });
+
+        if (pendingPhoto) {
+            photoSales.clear(ctx, pendingPhoto);
+
+            if (ctx.chat.type === "group" || ctx.chat.type === "supergroup") {
+                try {
+                    await ctx.api.deleteMessage(
+                        ctx.chat.id,
+                        pendingPhoto.messageId
+                    );
+                } catch (error) {
+                    console.error("Photo cleanup:", error.message);
+                }
+            }
+        }
     } else {
         await ctx.reply(receipt);
     }
