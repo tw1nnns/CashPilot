@@ -22,6 +22,37 @@ export function installShifts(bot,db,InlineKeyboard,rate,percent){
  };
  const open=async ctx=>{if(active(ctx))return ctx.reply('⚠️ У цьому чаті вже є активна зміна.');return askName(ctx,'open');};
  const rename=async ctx=>{const s=active(ctx);if(!s||!own(ctx,s))return ctx.reply('Лише власник активної зміни може змінити ім’я.');return askName(ctx,'rename',s.id);};
+ // Register before the pending-name text handler so this command isn't treated as a name.
+ bot.command('lastshift',async ctx=>{
+  const unavailable='Немає доступної закритої зміни.';
+  if(!ctx.from || ctx.senderChat || !['private','group','supergroup'].includes(ctx.chat.type)) return ctx.reply(unavailable);
+  const chatId=String(ctx.chat.id);
+  const s=db.prepare(`SELECT id,user_id,opened_at,closed_at FROM shifts
+    WHERE chat_id=? AND closed_at IS NOT NULL ORDER BY closed_at DESC,id DESC LIMIT 1`).get(chatId);
+  if(!s || !own(ctx,s)) return ctx.reply(unavailable);
+
+  const a=db.prepare(`SELECT COUNT(*) count, COALESCE(SUM(amount),0) total,
+    COALESCE(SUM(CASE WHEN payment='cash' THEN amount ELSE 0 END),0) cash,
+    COALESCE(SUM(CASE WHEN payment='card' THEN amount ELSE 0 END),0) card
+    FROM transactions WHERE shift_id=? AND chat_id=? AND canceled=0`).get(s.id,chatId);
+  const summary=[
+   `📋 ОСТАННЯ ЗАКРИТА ЗМІНА №${s.id}`,
+   `Початок: ${time(s.opened_at)}`,
+   `Завершення: ${time(s.closed_at)}`,
+   `Продажів: ${a.count}`,
+   `Готівка: ${money(a.cash)}`,
+   `Картка: ${money(a.card)}`,
+   `Загальна сума: ${money(a.total)}`,
+  ].join('\n');
+
+  if(ctx.chat.type==='private') return ctx.reply(summary);
+  try {
+   await ctx.api.sendMessage(ctx.from.id,summary);
+  } catch {
+   return ctx.reply('Не вдалося надіслати звіт приватно. Відкрийте особистий чат із ботом, натисніть /start і повторіть команду в групі.');
+  }
+  return ctx.reply('Звіт надіслано в особистий чат.');
+ });
  bot.command('shiftname',rename);
  bot.callbackQuery('shift:rename',async ctx=>{await ctx.answerCallbackQuery();await rename(ctx);});
  bot.command('cancelname',ctx=>{pending.delete(key(ctx));return ctx.reply('Введення імені скасовано.');});
