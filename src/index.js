@@ -1,3 +1,4 @@
+import { installSaleVoid } from "./sale-void.mjs";
 import { installPaymentCorrection } from "./payment-correction.mjs";
 import { installPhotoSales } from "./photo-sales.mjs";
 import { installGroupMigration } from "./group-migration.mjs";
@@ -42,6 +43,7 @@ installGroupMigration(bot, db);
 const shifts = installShifts(bot,db,InlineKeyboard,rate,percent);
 const photoSales = installPhotoSales(bot);
 const paymentCorrection = installPaymentCorrection(bot, db, InlineKeyboard, shifts);
+const saleVoid = installSaleVoid(bot, db, InlineKeyboard, shifts);
 
 function date(timestamp = Date.now()) {
     return new Intl.DateTimeFormat("sv-SE", {
@@ -276,7 +278,7 @@ bot.on("message", async ctx => {
     }
 
     const expected = db.prepare("SELECT COALESCE(MAX(sale_number),0)+1 n FROM transactions WHERE shift_id=? AND canceled=0").get(shift.id).n;
-    if(number !== expected) return ctx.reply(`Наступний номер продажу: ${expected}`);
+    if(number > expected) return ctx.reply(`Наступний номер продажу: ${expected}`);
     db.prepare(`
         INSERT INTO transactions (
             chat_id,
@@ -311,7 +313,7 @@ bot.on("message", async ctx => {
         AND message_id = ?
     `).get(String(ctx.chat.id), ctx.message.message_id);
 
-    const paymentKeyboard = paymentCorrection.keyboard(savedSale.id);
+    const paymentKeyboard = saleVoid.keyboard(savedSale.id);
 
     const receipt =
         `✅ ПРОДАЖ №${number}\n\n` +
