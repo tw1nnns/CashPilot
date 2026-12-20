@@ -1,7 +1,9 @@
+import { voidNumber } from "./void-number.mjs";
 import { installSaleVoid } from "./sale-void.mjs";
 import { installPaymentCorrection } from "./payment-correction.mjs";
 import { installPhotoSales } from "./photo-sales.mjs";
 import { installGroupMigration } from "./group-migration.mjs";
+import { installDayPayments } from "./day-payments.mjs";
 
 import "dotenv/config";
 import { migrate, installShifts } from "./cashpilot-shifts.mjs";
@@ -49,8 +51,9 @@ const rememberReceipt = (id, msg) => db.prepare(
     "INSERT OR IGNORE INTO sale_receipts VALUES (?, ?, ?)"
 ).run(id, String(msg.chat.id), msg.message_id);
 installGroupMigration(bot, db);
+installDayPayments(bot, db, date);
 const shifts = installShifts(bot,db,InlineKeyboard,rate,percent);
-const photoSales = installPhotoSales(bot);
+const photoSales = installPhotoSales(bot, shifts);
 const paymentCorrection = installPaymentCorrection(bot, db, InlineKeyboard, shifts);
 const saleVoid = installSaleVoid(bot, db, InlineKeyboard, shifts);
 
@@ -98,7 +101,7 @@ function report(ctx, personal = false) {
 
     return [
         personal ? "👤 МОЇ ПРОДАЖІ" : "📊 ЗВІТ ЗА СЬОГОДНІ",
-        ...(shifts.active(ctx) ? [`На зміні: ${shifts.active(ctx).employee}`] : []),
+        ...(!personal && shifts.active(ctx) ? [`На зміні: ${shifts.active(ctx).employee}`] : []),
         "",
         `🧾 Враховано продажів: ${s.count}`,
         `🔢 Останній номер: ${s.last_number}`,
@@ -106,12 +109,56 @@ function report(ctx, personal = false) {
         `💵 Готівка: ${money(s.cash)}`,
         `💳 Картка: ${money(s.card)}`,
         `💰 Виручка: ${money(s.total)}`,
-        `📈 Комісія: ${money(s.commission)}`,
-        ...(personal ? [
-            "",
-            `Ставка: ${rate} грн`,
-            `Зарплата зі ставкою: ${money(s.commission + rate * 100)}`
-        ] : [])
+        ...(personal || ctx.chat.type === "private" ? [`📈 Комісія: ${money(s.commission)}`] : [])
+    ].join("\n");
+}
+
+// Group requests keep the original shop/chat scope; only delivery is private.
+async function privateReport(ctx, buildMessage) {
+    if (!ctx.from || ctx.from.is_bot || ctx.senderChat || !["private", "group", "supergroup"].includes(ctx.chat?.type)) {
+        return ctx.reply("Особистий звіт недоступний.");
+    }
+    const message = buildMessage();
+    if (ctx.chat.type === "private") return ctx.reply(message);
+    try {
+        await ctx.api.sendMessage(ctx.from.id, message);
+    } catch {
+        return ctx.reply("Відкрийте особистий чат із ботом, натисніть /start та повторіть запит у цьому чаті.");
+    }
+    return ctx.reply("Звіт надіслано в особистий чат.");
+}
+
+// Attribute each completed shift to its Kyiv closing date, with an explicit
+// estimate for the current shift. Count the stored rate once per shift.
+function payroll(ctx) {
+    const day = date();
+    const rows = db.prepare(`
+        SELECT s.id, s.closed_at, s.rate, COALESCE(SUM(t.commission), 0) AS commission
+        FROM shifts s
+        LEFT JOIN transactions t
+          ON t.shift_id = s.id AND t.chat_id = s.chat_id
+          AND t.user_id = s.user_id AND t.canceled = 0
+        WHERE s.chat_id = ? AND s.user_id = ?
+          AND (s.closed_at IS NULL OR s.closed_at >= ?)
+        GROUP BY s.id
+    `).all(String(ctx.chat.id), String(ctx.from.id), Date.parse(day) - 86400000);
+    const completed = rows.filter(s => s.closed_at !== null && date(s.closed_at) === day);
+    const active = rows.filter(s => s.closed_at === null);
+    const totals = list => list.reduce((a, s) => ({
+        rate: a.rate + s.rate, commission: a.commission + s.commission
+    }), {rate: 0, commission: 0});
+    const closed = totals(completed), current = totals(active);
+    const totalRate = closed.rate + current.rate;
+    const totalCommission = closed.commission + current.commission;
+    return [
+        `💳 МОЇ НАРАХУВАННЯ · ${day}`,
+        `Закритих сьогодні змін: ${completed.length}`,
+        `За закриті зміни: ${money(closed.rate + closed.commission)}`,
+        `Поточна зміна (попередньо): ${money(current.rate + current.commission)}`,
+        `Ставки: ${money(totalRate)}`,
+        `Комісія: ${money(totalCommission)}`,
+        `Разом з поточною зміною: ${money(totalRate + totalCommission)}`,
+        "Закриті зміни враховані за датою завершення (Київ). Нарахування не підтверджує фактичну виплату."
     ].join("\n");
 }
 
@@ -120,6 +167,8 @@ function menu() {
         .text("🟢 Відкрити зміну", "shift:open")
         .text("🔴 Закрити зміну", "shift:close").row()
         .text("📋 Поточна зміна", "shift:current").row()
+        .text("📆 Мої оплати за день", "report:day").row()
+        .text("🗂 Остання закрита зміна", "report:lastshift").row()
         .text("✏️ Змінити ім’я працівника", "shift:rename").row()
         .text("↩️ Анулювати останній продаж", "void:last").row()
         .text("🗑 Анулювати всі продажі зміни", "void:all").row()
@@ -137,11 +186,7 @@ bot.command(["start", "menu"], async ctx => {
     );
 });
 
-bot.command("report", ctx => ctx.reply(report(ctx)));
-bot.command("today", ctx => ctx.reply(report(ctx, true)));
-
-bot.callbackQuery("report", async ctx => {
-    await ctx.answerCallbackQuery();
+function currentShiftReport(ctx) {
     const shift = shifts.active(ctx);
 
     if (!shift) {
@@ -150,25 +195,39 @@ bot.callbackQuery("report", async ctx => {
 
     const s = shifts.stats(shift.id);
 
-    await ctx.reply([
+    return ctx.reply([
         "📊 ЗАГАЛЬНИЙ ЗВІТ ЗМІНИ",
         "",
         `👤 Працівник: ${shift.employee}`,
         `🧾 Продажів: ${s.count}`,
         "",
-        `💵 Готівка: ${money(s.cash)}`,
-        `💳 Картка: ${money(s.card)}`,
+        `💵 Готівка: ${money(s.cash)} · ${s.cash_count} оплат`,
+        `💳 Картка: ${money(s.card)} · ${s.card_count} оплат`,
         `💰 Загальна сума: ${money(s.total)}`,
         "",
-        `📈 Комісія: ${money(s.commission)}`,
-        `Ставка: ${money(shift.rate)}`,
-        `💰 До виплати: ${money(shift.rate + s.commission)}`
+        ...(ctx.chat.type === "private" ? [
+            `📈 Комісія: ${money(s.commission)}`,
+            `Ставка: ${money(shift.rate)}`,
+            `💰 До виплати: ${money(shift.rate + s.commission)}`
+        ] : [])
     ].join("\n"));
+}
+
+bot.command("report", currentShiftReport);
+bot.command("today", ctx => privateReport(ctx, () => report(ctx, true)));
+bot.command("salary", ctx => privateReport(ctx, () => payroll(ctx)));
+bot.callbackQuery("report", async ctx => {
+    await ctx.answerCallbackQuery();
+    return currentShiftReport(ctx);
 });
 
-bot.callbackQuery(["personal", "salary"], async ctx => {
+bot.callbackQuery("personal", async ctx => {
     await ctx.answerCallbackQuery();
-    await ctx.reply(report(ctx, true));
+    await privateReport(ctx, () => report(ctx, true));
+});
+bot.callbackQuery("salary", async ctx => {
+    await ctx.answerCallbackQuery();
+    await privateReport(ctx, () => payroll(ctx));
 });
 
 bot.callbackQuery("settings", async ctx => {
@@ -201,14 +260,8 @@ bot.command("undo", async ctx => {
         return ctx.reply("Формат: /undo 31");
     }
 
-    const result = db.prepare(`
-        UPDATE transactions
-        SET canceled = 1
-        WHERE chat_id = ?
-        AND shift_id = ?
-        AND sale_number = ?
-        AND canceled = 0
-    `).run(String(ctx.chat.id), shifts.active(ctx)?.id ?? -1, number);
+    const result = voidNumber(db, String(ctx.chat.id),
+        shifts.active(ctx)?.id ?? -1, number, String(ctx.from.id));
 
     await ctx.reply(
         result.changes
@@ -271,7 +324,7 @@ bot.on("message", async ctx => {
         ctx.message.reply_to_message?.photo ||
         [];
 
-    const pendingPhoto = photos.length ? null : photoSales.get(ctx);
+    const pendingPhoto = photos.length ? null : photoSales.get(ctx, shift.id);
     const photoId = photos.at(-1)?.file_id || pendingPhoto?.fileId || null;
 
     const employee = shift.employee;
