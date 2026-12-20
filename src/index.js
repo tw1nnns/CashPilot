@@ -50,7 +50,7 @@ const rememberReceipt = (id, msg) => db.prepare(
 ).run(id, String(msg.chat.id), msg.message_id);
 installGroupMigration(bot, db);
 const shifts = installShifts(bot,db,InlineKeyboard,rate,percent);
-const photoSales = installPhotoSales(bot);
+const photoSales = installPhotoSales(bot, shifts);
 const paymentCorrection = installPaymentCorrection(bot, db, InlineKeyboard, shifts);
 const saleVoid = installSaleVoid(bot, db, InlineKeyboard, shifts);
 
@@ -271,7 +271,7 @@ bot.on("message", async ctx => {
         ctx.message.reply_to_message?.photo ||
         [];
 
-    const pendingPhoto = photos.length ? null : photoSales.get(ctx);
+    const pendingPhoto = photos.length ? null : photoSales.get(ctx, shift.id);
     const photoId = photos.at(-1)?.file_id || pendingPhoto?.fileId || null;
 
     const employee = shift.employee;
