@@ -2,6 +2,7 @@ import { installSaleVoid } from "./sale-void.mjs";
 import { installPaymentCorrection } from "./payment-correction.mjs";
 import { installPhotoSales } from "./photo-sales.mjs";
 import { installGroupMigration } from "./group-migration.mjs";
+import { installDayPayments } from "./day-payments.mjs";
 
 import "dotenv/config";
 import { migrate, installShifts } from "./cashpilot-shifts.mjs";
@@ -49,6 +50,7 @@ const rememberReceipt = (id, msg) => db.prepare(
     "INSERT OR IGNORE INTO sale_receipts VALUES (?, ?, ?)"
 ).run(id, String(msg.chat.id), msg.message_id);
 installGroupMigration(bot, db);
+installDayPayments(bot, db, date);
 const shifts = installShifts(bot,db,InlineKeyboard,rate,percent);
 const photoSales = installPhotoSales(bot);
 const paymentCorrection = installPaymentCorrection(bot, db, InlineKeyboard, shifts);
