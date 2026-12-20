@@ -142,7 +142,28 @@ bot.command("today", ctx => ctx.reply(report(ctx, true)));
 
 bot.callbackQuery("report", async ctx => {
     await ctx.answerCallbackQuery();
-    await ctx.reply(report(ctx));
+    const shift = shifts.active(ctx);
+
+    if (!shift) {
+        return ctx.reply("Активної зміни немає.");
+    }
+
+    const s = shifts.stats(shift.id);
+
+    await ctx.reply([
+        "📊 ЗАГАЛЬНИЙ ЗВІТ ЗМІНИ",
+        "",
+        `👤 Працівник: ${shift.employee}`,
+        `🧾 Продажів: ${s.count}`,
+        "",
+        `💵 Готівка: ${money(s.cash)}`,
+        `💳 Картка: ${money(s.card)}`,
+        `💰 Загальна сума: ${money(s.total)}`,
+        "",
+        `📈 Комісія: ${money(s.commission)}`,
+        `Ставка: ${money(shift.rate)}`,
+        `💰 До виплати: ${money(shift.rate + s.commission)}`
+    ].join("\n"));
 });
 
 bot.callbackQuery(["personal", "salary"], async ctx => {
