@@ -137,11 +137,7 @@ bot.command(["start", "menu"], async ctx => {
     );
 });
 
-bot.command("report", ctx => ctx.reply(report(ctx)));
-bot.command("today", ctx => ctx.reply(report(ctx, true)));
-
-bot.callbackQuery("report", async ctx => {
-    await ctx.answerCallbackQuery();
+function currentShiftReport(ctx) {
     const shift = shifts.active(ctx);
 
     if (!shift) {
@@ -150,7 +146,7 @@ bot.callbackQuery("report", async ctx => {
 
     const s = shifts.stats(shift.id);
 
-    await ctx.reply([
+    return ctx.reply([
         "📊 ЗАГАЛЬНИЙ ЗВІТ ЗМІНИ",
         "",
         `👤 Працівник: ${shift.employee}`,
@@ -164,6 +160,13 @@ bot.callbackQuery("report", async ctx => {
         `Ставка: ${money(shift.rate)}`,
         `💰 До виплати: ${money(shift.rate + s.commission)}`
     ].join("\n"));
+}
+
+bot.command("report", currentShiftReport);
+bot.command("today", ctx => ctx.reply(report(ctx, true)));
+bot.callbackQuery("report", async ctx => {
+    await ctx.answerCallbackQuery();
+    return currentShiftReport(ctx);
 });
 
 bot.callbackQuery(["personal", "salary"], async ctx => {
