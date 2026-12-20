@@ -1,3 +1,4 @@
+import { installGroupMigration } from "./group-migration.mjs";
 
 import "dotenv/config";
 import { migrate, installShifts } from "./cashpilot-shifts.mjs";
@@ -35,6 +36,7 @@ db.exec(`
 `);
 
 migrate(db);
+installGroupMigration(bot, db);
 const shifts = installShifts(bot,db,InlineKeyboard,rate,percent);
 
 function date(timestamp = Date.now()) {
