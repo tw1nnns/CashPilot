@@ -21,7 +21,8 @@ export function installPaymentCorrection(bot, db, InlineKeyboard, shifts) {
     function keyboard(id) {
         return new InlineKeyboard()
             .text(label("cash"), `pay:${id}:cash`)
-            .text(label("card"), `pay:${id}:card`);
+            .text(label("card"), `pay:${id}:card`).row()
+            .text("🗑️ Анулювати продаж", `sv:ask:${id}`);
     }
 
     async function allowed(ctx, shift) {
@@ -126,6 +127,9 @@ export function installPaymentCorrection(bot, db, InlineKeyboard, shifts) {
         ].join("\n");
 
         const markup = keyboard(sale.id);
+        const remember = msg => db.prepare("INSERT OR IGNORE INTO sale_receipts VALUES (?, ?, ?)")
+            .run(sale.id, String(msg.chat.id), msg.message_id);
+        if (callback && ctx.callbackQuery.message) remember(ctx.callbackQuery.message);
 
         if (callback) {
             try {
@@ -147,14 +151,14 @@ export function installPaymentCorrection(bot, db, InlineKeyboard, shifts) {
         }
 
         if (sale.photo_id) {
-            await ctx.replyWithPhoto(sale.photo_id, {
+            remember(await ctx.replyWithPhoto(sale.photo_id, {
                 caption: receipt,
                 reply_markup: markup
-            });
+            }));
         } else {
-            await ctx.reply(receipt, {
+            remember(await ctx.reply(receipt, {
                 reply_markup: markup
-            });
+            }));
         }
     }
 

@@ -39,6 +39,15 @@ db.exec(`
 `);
 
 migrate(db);
+db.exec(`CREATE TABLE IF NOT EXISTS sale_receipts (
+    transaction_id INTEGER NOT NULL,
+    chat_id TEXT NOT NULL,
+    message_id INTEGER NOT NULL,
+    PRIMARY KEY(chat_id, message_id)
+)`);
+const rememberReceipt = (id, msg) => db.prepare(
+    "INSERT OR IGNORE INTO sale_receipts VALUES (?, ?, ?)"
+).run(id, String(msg.chat.id), msg.message_id);
 installGroupMigration(bot, db);
 const shifts = installShifts(bot,db,InlineKeyboard,rate,percent);
 const photoSales = installPhotoSales(bot);
@@ -325,7 +334,7 @@ bot.on("message", async ctx => {
         `💳 Картка: ${money(s.card)}\n` +
         `💰 Усього: ${money(s.total)}`;
     if (photoId) {
-        await ctx.replyWithPhoto(photoId, { caption: receipt, reply_markup: paymentKeyboard });
+        rememberReceipt(savedSale.id, await ctx.replyWithPhoto(photoId, { caption: receipt, reply_markup: paymentKeyboard }));
 
         if (pendingPhoto) {
             photoSales.clear(ctx, pendingPhoto);
@@ -342,7 +351,7 @@ bot.on("message", async ctx => {
             }
         }
     } else {
-        await ctx.reply(receipt, { reply_markup: paymentKeyboard });
+        rememberReceipt(savedSale.id, await ctx.reply(receipt, { reply_markup: paymentKeyboard }));
     }
     if (ctx.chat.type === "group" || ctx.chat.type === "supergroup") {
         try { await ctx.deleteMessage(); }

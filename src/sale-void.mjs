@@ -55,6 +55,11 @@ export function installSaleVoid(bot, db, InlineKeyboard, shifts) {
             return ctx.reply("Продаж вже анульовано або зміну закрито.");
         }
 
+        if (ctx.callbackQuery?.message) {
+            const msg = ctx.callbackQuery.message;
+            db.prepare("INSERT OR IGNORE INTO sale_receipts VALUES (?, ?, ?)")
+                .run(sale.id, String(msg.chat.id), msg.message_id);
+        }
         await ctx.reply(
             `⚠️ Анулювати продаж №${sale.sale_number}?\n` +
             `Сума: ${money(sale.amount)}\n` +
@@ -135,6 +140,20 @@ export function installSaleVoid(bot, db, InlineKeyboard, shifts) {
             return ctx.reply("Продаж вже недоступний.");
         }
 
+        const receipts = db.prepare("SELECT message_id FROM sale_receipts WHERE transaction_id=? AND chat_id=?")
+            .all(id, String(ctx.chat.id));
+        let failed = 0;
+        for (const r of receipts) {
+            try {
+                await ctx.api.deleteMessage(ctx.chat.id, r.message_id);
+            } catch (error) {
+                if (!String(error.message).includes("message to delete not found")) {
+                    failed++;
+                    console.error("Receipt cleanup:", error.message);
+                }
+            }
+        }
+        const cleanup = !receipts.length ? "\n⚠️ Старий чек: видаліть вручну." : failed ? "\n⚠️ Не всі чеки вдалося видалити." : "\nЧек видалено.";
         const s = shifts.stats(shift.id);
 
         await ctx.editMessageText(
@@ -146,12 +165,12 @@ export function installSaleVoid(bot, db, InlineKeyboard, shifts) {
             `💰 Усього: ${money(s.total)}\n` +
             `📈 Комісія: ${money(s.commission)}\n` +
             `До виплати: ${money(shift.rate + s.commission)}\n\n` +
-            `Номер ${sale.sale_number} доступний повторно.`,
+            `Номер ${sale.sale_number} доступний повторно.` + cleanup,
             { reply_markup: new InlineKeyboard() }
         ).catch(async () => {
             await ctx.reply(
                 `Продаж №${sale.sale_number} анульовано. ` +
-                `Усього: ${money(s.total)}`
+                `Усього: ${money(s.total)}` + cleanup
             );
         });
     });
