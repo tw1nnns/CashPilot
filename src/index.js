@@ -1,0 +1,331 @@
+
+import "dotenv/config";
+import { migrate, installShifts } from "./cashpilot-shifts.mjs";
+import { Bot, InlineKeyboard } from "grammy";
+import { DatabaseSync } from "node:sqlite";
+import { mkdirSync } from "node:fs";
+
+const bot = new Bot(process.env.BOT_TOKEN);
+
+const percent = Number(process.env.DEFAULT_COMMISSION || 5);
+const rate = Number(process.env.DEFAULT_SHIFT_RATE || 750);
+
+mkdirSync("data", { recursive: true });
+
+const db = new DatabaseSync("data/cashpilot.sqlite");
+
+db.exec(`
+    CREATE TABLE IF NOT EXISTS transactions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        chat_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        employee TEXT NOT NULL,
+        sale_number INTEGER NOT NULL,
+        message_id INTEGER NOT NULL,
+        amount INTEGER NOT NULL,
+        payment TEXT NOT NULL,
+        commission INTEGER NOT NULL,
+        photo_id TEXT,
+        sale_date TEXT NOT NULL,
+        canceled INTEGER DEFAULT 0,
+        UNIQUE(chat_id, message_id)
+    );
+
+
+`);
+
+migrate(db);
+const shifts = installShifts(bot,db,InlineKeyboard,rate,percent);
+
+function date(timestamp = Date.now()) {
+    return new Intl.DateTimeFormat("sv-SE", {
+        timeZone: "Europe/Kyiv"
+    }).format(new Date(timestamp));
+}
+
+function money(value) {
+    return (value / 100).toFixed(2) + " грн";
+}
+
+function statistics(ctx, personal = false, saleDate = date()) {
+    const sql = `
+        SELECT
+            COUNT(*) AS count,
+            COALESCE(MAX(sale_number), 0) AS last_number,
+            COALESCE(SUM(amount), 0) AS total,
+            COALESCE(SUM(commission), 0) AS commission,
+            COALESCE(SUM(
+                CASE WHEN payment = 'cash' THEN amount ELSE 0 END
+            ), 0) AS cash,
+            COALESCE(SUM(
+                CASE WHEN payment = 'card' THEN amount ELSE 0 END
+            ), 0) AS card
+        FROM transactions
+        WHERE chat_id = ?
+        AND sale_date = ?
+        AND canceled = 0
+        ${personal ? "AND user_id = ?" : ""}
+    `;
+
+    const params = [String(ctx.chat.id), saleDate];
+
+    if (personal) {
+        params.push(String(ctx.from.id));
+    }
+
+    return db.prepare(sql).get(...params);
+}
+
+function report(ctx, personal = false) {
+    const s = statistics(ctx, personal);
+
+    return [
+        personal ? "👤 МОЇ ПРОДАЖІ" : "📊 ЗВІТ ЗА СЬОГОДНІ",
+        ...(shifts.active(ctx) ? [`На зміні: ${shifts.active(ctx).employee}`] : []),
+        "",
+        `🧾 Враховано продажів: ${s.count}`,
+        `🔢 Останній номер: ${s.last_number}`,
+        "",
+        `💵 Готівка: ${money(s.cash)}`,
+        `💳 Картка: ${money(s.card)}`,
+        `💰 Виручка: ${money(s.total)}`,
+        `📈 Комісія: ${money(s.commission)}`,
+        ...(personal ? [
+            "",
+            `Ставка: ${rate} грн`,
+            `Зарплата зі ставкою: ${money(s.commission + rate * 100)}`
+        ] : [])
+    ].join("\n");
+}
+
+function menu() {
+    return new InlineKeyboard()
+        .text("🟢 Відкрити зміну", "shift:open")
+        .text("🔴 Закрити зміну", "shift:close").row()
+        .text("📋 Поточна зміна", "shift:current").row()
+        .text("✏️ Змінити ім’я працівника", "shift:rename").row()
+        .text("↩️ Анулювати останній продаж", "void:last").row()
+        .text("🗑 Анулювати всі продажі зміни", "void:all").row()
+        .text("📊 Загальний звіт", "report")
+        .text("👤 Мої продажі", "personal")
+        .row()
+        .text("💳 Зарплата", "salary")
+        .text("⚙️ Налаштування", "settings");
+}
+
+bot.command(["start", "menu"], async ctx => {
+    await ctx.reply(
+        "💎 CASHPILOT\n\nАвтоматичний облік продажів.",
+        { reply_markup: menu() }
+    );
+});
+
+bot.command("report", ctx => ctx.reply(report(ctx)));
+bot.command("today", ctx => ctx.reply(report(ctx, true)));
+
+bot.callbackQuery("report", async ctx => {
+    await ctx.answerCallbackQuery();
+    await ctx.reply(report(ctx));
+});
+
+bot.callbackQuery(["personal", "salary"], async ctx => {
+    await ctx.answerCallbackQuery();
+    await ctx.reply(report(ctx, true));
+});
+
+bot.callbackQuery("settings", async ctx => {
+    await ctx.answerCallbackQuery();
+
+    await ctx.reply(
+        `⚙️ НАЛАШТУВАННЯ\n\n` +
+        `Комісія: ${percent}%\n` +
+        `Ставка: ${rate} грн\n\n` +
+        `Формат:\n31 - 450 нал\n32 - 450 карта`
+    );
+});
+
+bot.command("undo", async ctx => {
+    if (!ctx.match.trim()) return shifts.requestVoid(ctx, "last");
+    if (ctx.chat.type !== "private") {
+        const member = await ctx.api.getChatMember(
+            ctx.chat.id,
+            ctx.from.id
+        );
+
+        if (!["administrator", "creator"].includes(member.status)) {
+            return ctx.reply("❌ Лише для адміністраторів.");
+        }
+    }
+
+    const number = Number(ctx.match.trim());
+
+    if (!Number.isSafeInteger(number) || number <= 0) {
+        return ctx.reply("Формат: /undo 31");
+    }
+
+    const result = db.prepare(`
+        UPDATE transactions
+        SET canceled = 1
+        WHERE chat_id = ?
+        AND shift_id = ?
+        AND sale_number = ?
+        AND canceled = 0
+    `).run(String(ctx.chat.id), shifts.active(ctx)?.id ?? -1, number);
+
+    await ctx.reply(
+        result.changes
+            ? `✅ Продаж №${number} скасовано.`
+            : "Продаж не знайдено."
+    );
+});
+
+bot.on("message", async ctx => {
+    if (!ctx.from || ctx.from.is_bot) return;
+
+    const text = (
+        ctx.message.caption ||
+        ctx.message.text ||
+        ""
+    ).trim();
+
+    // Примеры: 31 - 450 нал, 32-450 карта.
+    const match = text.match(
+        /^(\d+)\s*[-–—:.)]\s*(\d+(?:[.,]\d{1,2})?)\s*(?:грн|₴)?\s*(нал|наличные|наличка|наличными|готівка|готівкою|карта|карткою|картка|картой|безнал)\.?$/iu
+    );
+
+    if (!match) return;
+
+    const number = Number(match[1]);
+
+    const amount = Math.round(
+        Number(match[2].replace(",", ".")) * 100
+    );
+
+    if (
+        !Number.isSafeInteger(number) ||
+        number <= 0 ||
+        !Number.isSafeInteger(amount) ||
+        amount <= 0
+    ) {
+        return ctx.reply("❌ Некоректний номер або сума.");
+    }
+
+    const method = match[3].toLowerCase();
+
+    const cash = [
+        "нал",
+        "наличные",
+        "наличка",
+        "наличными",
+        "готівка", "готівкою"
+    ].includes(method);
+
+    const payment = cash ? "cash" : "card";
+
+    const shift = shifts.active(ctx);
+    if (!shift || !shifts.own(ctx,shift)) return ctx.reply("Спочатку відкрийте власну зміну.");
+    const commission = Math.round(
+        amount * shift.percent / 100
+    );
+
+    const photos =
+        ctx.message.photo ||
+        ctx.message.reply_to_message?.photo ||
+        [];
+
+    const photoId = photos.at(-1)?.file_id || null;
+
+    const employee = shift.employee;
+
+    const saleDate = date(ctx.message.date * 1000);
+
+    const sameMessage = db.prepare(`
+        SELECT id FROM transactions
+        WHERE chat_id = ?
+        AND message_id = ?
+    `).get(
+        String(ctx.chat.id),
+        ctx.message.message_id
+    );
+
+    if (sameMessage) return;
+
+    const duplicate = db.prepare(`
+        SELECT id FROM transactions
+        WHERE chat_id = ?
+        AND shift_id = ?
+        AND sale_number = ?
+        AND canceled = 0
+    `).get(
+        String(ctx.chat.id),
+        shift.id,
+        number
+    );
+
+    if (duplicate) {
+        return ctx.reply(
+            `⚠️ Продаж №${number} вже зареєстровано.`
+        );
+    }
+
+    const expected = db.prepare("SELECT COALESCE(MAX(sale_number),0)+1 n FROM transactions WHERE shift_id=? AND canceled=0").get(shift.id).n;
+    if(number !== expected) return ctx.reply(`Наступний номер продажу: ${expected}`);
+    db.prepare(`
+        INSERT INTO transactions (
+            chat_id,
+            user_id,
+            employee,
+            sale_number,
+            message_id,
+            amount,
+            payment,
+            commission,
+            photo_id,
+            sale_date, shift_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+        String(ctx.chat.id),
+        String(ctx.from.id),
+        employee,
+        number,
+        ctx.message.message_id,
+        amount,
+        payment,
+        commission,
+        photoId,
+        saleDate, shift.id
+    );
+
+    const s = shifts.stats(shift.id);
+
+    const receipt =
+        `✅ ПРОДАЖ №${number}\n\n` +
+        `👤 ${employee}\n` +
+        `💰 Сума: ${money(amount)}\n` +
+        `Спосіб оплати: ${cash ? "💵 Готівка" : "💳 Картка"}\n\n` +
+        `📊 ПІДСУМОК ЗМІНИ\n` +
+        `💵 Готівка: ${money(s.cash)}\n` +
+        `💳 Картка: ${money(s.card)}\n` +
+        `💰 Усього: ${money(s.total)}`;
+    if (photoId) {
+        await ctx.replyWithPhoto(photoId, { caption: receipt });
+    } else {
+        await ctx.reply(receipt);
+    }
+    if (ctx.chat.type === "group" || ctx.chat.type === "supergroup") {
+        try { await ctx.deleteMessage(); }
+        catch (error) { console.error("Не вдалося видалити повідомлення:", error.message); }
+    }
+
+});
+
+bot.catch(error => {
+    console.error("Помилка:", error.error?.message);
+});
+
+bot.start({
+    onStart: info => {
+        console.log(`CASHPILOT ONLINE: @${info.username}`);
+    }
+});
+
