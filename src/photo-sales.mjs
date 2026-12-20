@@ -1,4 +1,4 @@
-﻿export function installPhotoSales(bot) {
+﻿export function installPhotoSales(bot, shifts) {
     const pending = new Map();
     const ttl = 10 * 60 * 1000;
 
@@ -6,13 +6,13 @@
         return `${ctx.chat.id}:${ctx.from.id}`;
     }
 
-    function get(ctx) {
+    function get(ctx, shiftId) {
         const k = key(ctx);
         const item = pending.get(k);
 
         if (!item) return null;
 
-        if (Date.now() - item.createdAt > ttl) {
+        if (item.shiftId !== shiftId || Date.now() - item.createdAt > ttl) {
             pending.delete(k);
             return null;
         }
@@ -35,6 +35,9 @@
 
         if (!photo) return next();
 
+        const shift = shifts.active(ctx);
+        if (!shift || !shifts.own(ctx, shift)) return next();
+
         for (const [k, item] of pending) {
             if (Date.now() - item.createdAt > ttl) {
                 pending.delete(k);
@@ -42,6 +45,7 @@
         }
 
         pending.set(key(ctx), {
+            shiftId: shift.id,
             fileId: photo.file_id,
             messageId: ctx.message.message_id,
             createdAt: Date.now()
