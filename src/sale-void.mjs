@@ -163,8 +163,8 @@ export function installSaleVoid(bot, db, InlineKeyboard, shifts) {
             `💵 Готівка: ${money(s.cash)}\n` +
             `💳 Картка: ${money(s.card)}\n` +
             `💰 Усього: ${money(s.total)}\n` +
-            `📈 Комісія: ${money(s.commission)}\n` +
-            `До виплати: ${money(shift.rate + s.commission)}\n\n` +
+            (ctx.chat.type === "private" ?
+                `📈 Комісія: ${money(s.commission)}\nДо виплати: ${money(shift.rate + s.commission)}\n` : "") + "\n" +
             `Номер ${sale.sale_number} доступний повторно.` + cleanup,
             { reply_markup: new InlineKeyboard() }
         ).catch(async () => {
