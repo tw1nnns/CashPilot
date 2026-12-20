@@ -29,7 +29,7 @@ export function installShifts(bot,db,InlineKeyboard,rate,percent){
   const k=key(ctx), p=pending.get(k);
   if(!p)return next();
   if(p.expires<Date.now()){pending.delete(k);return next();}
-  if(ctx.message.reply_to_message?.message_id!==p.messageId)return next();
+  if(ctx.message.reply_to_message && ctx.message.reply_to_message.message_id!==p.messageId)return next();
   const employee=ctx.message.text.trim().replace(/\s+/g,' ');
   if(!/^[\p{L}][\p{L}\p{M} .’'ʼ-]{0,59}$/u.test(employee))return ctx.reply('Некоректне ім’я. Натисніть кнопку зміни або відкриття зміни повторно.');
   pending.delete(k);
