@@ -13,7 +13,7 @@ export function installShifts(bot,db,InlineKeyboard,rate,percent){
  const money=n=>(n/100).toFixed(2)+' грн';
  const time=n=>new Intl.DateTimeFormat('uk-UA',{timeZone:'Europe/Kyiv',dateStyle:'short',timeStyle:'short'}).format(n);
  const stats=id=>db.prepare(`SELECT COUNT(*) count,COALESCE(MAX(sale_number),0) last_number,COALESCE(SUM(amount),0) total,COALESCE(SUM(commission),0) commission,COALESCE(SUM(CASE WHEN payment='cash' THEN amount ELSE 0 END),0) cash,COALESCE(SUM(CASE WHEN payment='card' THEN amount ELSE 0 END),0) card FROM transactions WHERE shift_id=? AND canceled=0`).get(id);
- const report=s=>{const a=stats(s.id);return `📋 ЗМІНА №${s.id}\n👤 ${s.employee}\nПочаток: ${time(s.opened_at)}\n${s.closed_at?'Завершення: '+time(s.closed_at)+'\n':''}🧾 Продажів: ${a.count}\n\u{1F4B5} \u0412\u0441\u044C\u043E\u0433\u043E \u0433\u043E\u0442\u0456\u0432\u043A\u043E\u044E: ${money(a.cash)}\n\u{1F4B3} \u0412\u0441\u044C\u043E\u0433\u043E \u043A\u0430\u0440\u0442\u043A\u043E\u044E: ${money(a.card)}\n\u{1F4B0} \u0417\u0430\u0433\u0430\u043B\u044C\u043D\u0430 \u0441\u0443\u043C\u0430: ${money(a.total)}\n📈 Комісія: ${money(a.commission)}\nСтавка: ${money(s.rate)}\nДо виплати: ${money(s.rate+a.commission)}`;};
+ const report=(s,privateChat=false)=>{const a=stats(s.id);return `📋 ЗМІНА №${s.id}\n👤 ${s.employee}\nПочаток: ${time(s.opened_at)}\n${s.closed_at?'Завершення: '+time(s.closed_at)+'\n':''}🧾 Продажів: ${a.count}\n\u{1F4B5} \u0412\u0441\u044C\u043E\u0433\u043E \u0433\u043E\u0442\u0456\u0432\u043A\u043E\u044E: ${money(a.cash)}\n\u{1F4B3} \u0412\u0441\u044C\u043E\u0433\u043E \u043A\u0430\u0440\u0442\u043A\u043E\u044E: ${money(a.card)}\n\u{1F4B0} \u0417\u0430\u0433\u0430\u043B\u044C\u043D\u0430 \u0441\u0443\u043C\u0430: ${money(a.total)}${privateChat?`\n📈 Комісія: ${money(a.commission)}\nСтавка: ${money(s.rate)}\nДо виплати: ${money(s.rate+a.commission)}`:""}`;};
  const pending=new Map();
  const key=ctx=>`${ctx.chat.id}:${ctx.from.id}`;
  const askName=async(ctx,mode,shiftId=null)=>{
@@ -37,19 +37,19 @@ export function installShifts(bot,db,InlineKeyboard,rate,percent){
   if(p.mode==='open'){
    if(s)return ctx.reply('У цьому чаті вже є активна зміна.');
    const r=db.prepare('INSERT INTO shifts(chat_id,user_id,employee,opened_at,rate,percent) VALUES(?,?,?,?,?,?)').run(String(ctx.chat.id),String(ctx.from.id),employee,Date.now(),Math.round(rate*100),percent);
-   return ctx.reply('🟢 ЗМІНУ ВІДКРИТО\n'+report(db.prepare('SELECT * FROM shifts WHERE id=?').get(r.lastInsertRowid)));
+   return ctx.reply('🟢 ЗМІНУ ВІДКРИТО\n'+report(db.prepare('SELECT * FROM shifts WHERE id=?').get(r.lastInsertRowid),ctx.chat.type==="private"));
   }
   if(!s||s.id!==p.shiftId||!own(ctx,s))return ctx.reply('Зміна вже недоступна.');
   db.exec('BEGIN IMMEDIATE');
   try{db.prepare('UPDATE shifts SET employee=? WHERE id=?').run(employee,s.id);db.prepare('UPDATE transactions SET employee=? WHERE shift_id=?').run(employee,s.id);db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}
-  return ctx.reply('✅ Ім’я працівника змінено\n'+report({...s,employee}));
+  return ctx.reply('✅ Ім’я працівника змінено\n'+report({...s,employee},ctx.chat.type==="private"));
  });
  const close=async ctx=>{const s=active(ctx);if(!s||!own(ctx,s))return ctx.reply('Ви можете закрити лише власну активну зміну.');return ctx.reply('Закрити зміну?',{reply_markup:new InlineKeyboard().text('Так, закрити',`shift:confirm:${s.id}`).text('Скасувати','shift:cancel')});};
- const current=ctx=>{const s=active(ctx);return ctx.reply(s?report(s):'Активної зміни немає.');};
+ const current=ctx=>{const s=active(ctx);return ctx.reply(s?report(s,ctx.chat.type==="private"):'Активної зміни немає.');};
  bot.command('shiftopen',open);bot.command('shiftclose',close);bot.command('shift',current);
  for(const [key,fn] of [['open',open],['close',close],['current',current]])bot.callbackQuery('shift:'+key,async ctx=>{await ctx.answerCallbackQuery();await fn(ctx);});
  bot.callbackQuery('shift:cancel',ctx=>ctx.answerCallbackQuery('Скасовано'));
- bot.callbackQuery(/^shift:confirm:(\d+)$/,async ctx=>{await ctx.answerCallbackQuery();const s=active(ctx);if(!s||!own(ctx,s)||String(s.id)!==ctx.match[1])return ctx.reply('Зміна вже недоступна.');db.prepare('UPDATE shifts SET closed_at=? WHERE id=? AND closed_at IS NULL').run(Date.now(),s.id);await ctx.reply('🔴 ЗМІНУ ЗАКРИТО\n'+report(db.prepare('SELECT * FROM shifts WHERE id=?').get(s.id)));});
+ bot.callbackQuery(/^shift:confirm:(\d+)$/,async ctx=>{await ctx.answerCallbackQuery();const s=active(ctx);if(!s||!own(ctx,s)||String(s.id)!==ctx.match[1])return ctx.reply('Зміна вже недоступна.');db.prepare('UPDATE shifts SET closed_at=? WHERE id=? AND closed_at IS NULL').run(Date.now(),s.id);await ctx.reply('🔴 ЗМІНУ ЗАКРИТО\n'+report(db.prepare('SELECT * FROM shifts WHERE id=?').get(s.id),ctx.chat.type==="private"));});
  const isAdmin=async ctx=>{
   if(ctx.chat.type==='private') return true;
   const member=await ctx.api.getChatMember(ctx.chat.id,ctx.from.id);
@@ -87,7 +87,7 @@ export function installShifts(bot,db,InlineKeyboard,rate,percent){
   }catch(e){db.exec('ROLLBACK');throw e;}
   if(!changed)return ctx.reply('Продажі змінилися. Створіть новий запит на анулювання.');
   await ctx.editMessageReplyMarkup({reply_markup:new InlineKeyboard()}).catch(()=>{});
-  await ctx.reply(`✅ Анульовано продажів: ${changed}\nНаступний номер: ${stats(s.id).last_number+1}\n\n${report(s)}`);
+  await ctx.reply(`✅ Анульовано продажів: ${changed}\nНаступний номер: ${stats(s.id).last_number+1}\n\n${report(s,ctx.chat.type==="private")}`);
  });
  return {active,own,stats,requestVoid};
 }
