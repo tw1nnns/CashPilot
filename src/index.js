@@ -1,3 +1,4 @@
+import { voidNumber } from "./void-number.mjs";
 import { installSaleVoid } from "./sale-void.mjs";
 import { installPaymentCorrection } from "./payment-correction.mjs";
 import { installPhotoSales } from "./photo-sales.mjs";
@@ -201,14 +202,8 @@ bot.command("undo", async ctx => {
         return ctx.reply("Формат: /undo 31");
     }
 
-    const result = db.prepare(`
-        UPDATE transactions
-        SET canceled = 1
-        WHERE chat_id = ?
-        AND shift_id = ?
-        AND sale_number = ?
-        AND canceled = 0
-    `).run(String(ctx.chat.id), shifts.active(ctx)?.id ?? -1, number);
+    const result = voidNumber(db, String(ctx.chat.id),
+        shifts.active(ctx)?.id ?? -1, number, String(ctx.from.id));
 
     await ctx.reply(
         result.changes
