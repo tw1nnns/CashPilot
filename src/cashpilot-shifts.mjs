@@ -81,7 +81,11 @@ export function installShifts(bot,db,InlineKeyboard,rate,percent){
   try {
    const current=active(ctx), a=snapshot(s.id);
    if(current?.id===s.id && String(a.last)===last && String(a.n)===n){
-    changed=db.prepare('UPDATE transactions SET canceled=1 WHERE shift_id=? AND canceled=0'+(mode==='last'?' AND id=?':'')).run(...(mode==='last'?[s.id,Number(last)]:[s.id])).changes;
+    const filter = ' WHERE shift_id=? AND canceled=0'+(mode==='last'?' AND id=?':'');
+    const args = mode==='last'?[s.id,Number(last)]:[s.id];
+    const logged = db.prepare('INSERT INTO sale_void_log (transaction_id, changed_by, changed_at) SELECT id, ?, ? FROM transactions'+filter).run(String(ctx.from.id),Date.now(),...args).changes;
+    changed=db.prepare('UPDATE transactions SET canceled=1'+filter).run(...args).changes;
+    if (logged !== changed) throw new Error('Sale void audit mismatch');
    }
    db.exec('COMMIT');
   }catch(e){db.exec('ROLLBACK');throw e;}
