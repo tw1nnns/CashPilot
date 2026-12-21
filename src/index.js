@@ -235,8 +235,7 @@ bot.callbackQuery("settings", async ctx => {
 
     await ctx.reply(
         `⚙️ НАЛАШТУВАННЯ\n\n` +
-        `Комісія: ${percent}%\n` +
-        `Ставка: ${rate} грн\n\n` +
+        (ctx.chat?.type === "private" ? `Комісія: ${percent}%\nСтавка: ${rate} грн\n\n` : "Фінансові налаштування доступні в особистому чаті з ботом.\n\n") +
         `Формат:\n31 - 450 нал\n32 - 450 карта`
     );
 });
