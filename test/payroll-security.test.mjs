@@ -31,8 +31,19 @@ before(async () => {
             return nextResolve(specifier,context);
         }
     });
+    // Synthetic settings, independent of any shell configuration.
+    const {DEFAULT_COMMISSION,DEFAULT_SHIFT_RATE}=process.env;
+    process.env.DEFAULT_COMMISSION="6.25";
+    process.env.DEFAULT_SHIFT_RATE="813";
     try { await import("../src/index.js"); }
-    finally { hooks.deregister(); delete globalThis.payrollHandlers; }
+    finally {
+        for (const [key,value] of Object.entries({DEFAULT_COMMISSION,DEFAULT_SHIFT_RATE})) {
+            if (value===undefined) delete process.env[key];
+            else process.env[key]=value;
+        }
+        hooks.deregister();
+        delete globalThis.payrollHandlers;
+    }
     db = new DatabaseSync(join(directory,"data","cashpilot.sqlite"));
     const shift = db.prepare("INSERT INTO shifts VALUES (?,?,?,?,?,?,?,?)");
     shift.run(1,"-100","1","A",time-7200000,time-3600000,70000,5);
@@ -90,7 +101,7 @@ test("user without shifts gets zero, never a default rate",async()=>{
     const {privateMessages}=await invoke("callback","salary",{user:99});
     assert.equal(privateMessages.length,1);
     assert.match(privateMessages[0].text,/0\.00 грн/);
-    assert.doesNotMatch(privateMessages[0].text,/750\.00 грн/);
+    assert.doesNotMatch(privateMessages[0].text,/813\.00 грн/);
 });
 test("DM failure never leaks payroll to group",async()=>{
     const {replies,privateMessages}=await invoke("callback","salary",{fail:true});
@@ -143,4 +154,23 @@ test("anonymous, bot and unidentified callers cannot receive personal financial 
             assert.doesNotMatch(replies.join("\n"),/грн/);
         }
     }
+});
+
+for (const type of ["group", "supergroup"]) {
+    test("settings hide default compensation in " + type, async()=>{
+        const {replies,privateMessages}=await invoke("callback","settings",{type});
+        assert.equal(replies.length,1);
+        assert.deepEqual(privateMessages,[]);
+        assert.doesNotMatch(replies[0],/Комісія:|Ставка:/);
+        assert.match(replies[0],/особистому чаті/);
+        assert.match(replies[0],/31 - 450 нал[\s\S]*32 - 450 карта/);
+    });
+}
+test("settings retain default compensation and help in a private chat",async()=>{
+    const {replies,privateMessages}=await invoke("callback","settings",{chat:1,type:"private"});
+    assert.equal(replies.length,1);
+    assert.deepEqual(privateMessages,[]);
+    assert.match(replies[0],/Комісія: 6\.25%/);
+    assert.match(replies[0],/Ставка: 813 грн/);
+    assert.match(replies[0],/31 - 450 нал[\s\S]*32 - 450 карта/);
 });
